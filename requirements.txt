@@ -1,4 +1,6 @@
 yt-dlp>=2025.1.1
 Pillow>=9
 numpy>=1.21
-faster-whisper>=1.0   # optional: only for the transcript (skip with --no-transcript)
+faster-whisper>=1.0   # optional: the transcript (skip with --no-transcript)
+rapidocr>=2.0         # optional: on-screen text (skip with --no-ocr)
+onnxruntime>=1.16     # runs the OCR models

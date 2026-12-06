@@ -3,11 +3,13 @@
 #   .\install.ps1                  # Claude Code, Codex, OpenClaw (whichever exist)
 #   .\install.ps1 -DryRun          # show what would happen
 #   .\install.ps1 -Target C:\dir   # install into C:\dir\reel-watch instead
+#   .\install.ps1 -Deps            # also pip install the Python packages without asking
 #
 # Skill folders: Claude Code ~/.claude/skills, Codex ~/.agents/skills,
 # OpenClaw ~/.openclaw/skills (https://docs.openclaw.ai/tools/skills; it also reads ~/.agents/skills)
 param(
     [switch]$DryRun,
+    [switch]$Deps,
     [string[]]$Target = @(),
     [string]$HomeDir = $HOME
 )
@@ -41,16 +43,34 @@ foreach ($t in $targets) {
 }
 if (-not $DryRun) { Write-Output 'Done. Start a new agent session to pick up the skill.' }
 if (-not $DryRun) {
-    # reel-watch needs ffmpeg and a few Python packages; say what is missing (nothing is installed for you)
-    foreach ($t in 'ffmpeg', 'ffprobe') {
-        if (-not (Get-Command $t -ErrorAction SilentlyContinue)) { Write-Output "missing: $t - install ffmpeg (https://ffmpeg.org/download.html)" }
+    # reel-watch needs ffmpeg and a few Python packages: report what is missing, offer to pip install it
+    $ErrorActionPreference = 'Continue'   # a failed import writes to stderr; that is an answer, not an error
+    $pkgs = @('yt-dlp', 'Pillow', 'numpy', 'faster-whisper', 'rapidocr', 'onnxruntime')
+    if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+        Write-Output 'missing: ffmpeg/ffprobe - install it: winget install ffmpeg'
     }
-    $py = Get-Command python -ErrorAction SilentlyContinue
-    if ($py) {
-        foreach ($m in 'yt_dlp', 'PIL', 'numpy', 'faster_whisper') {
-            & $py.Source -c "import $m" 2>$null
-            if ($LASTEXITCODE -ne 0) { Write-Output "missing Python package: $m - run: python -m pip install yt-dlp Pillow numpy faster-whisper" }
+    $py = $null
+    foreach ($c in 'python', 'py') {   # first one that really runs Python 3.9+ (skips the Windows Store stub)
+        $cmd = Get-Command $c -ErrorAction SilentlyContinue
+        if ($cmd) {
+            & $cmd.Source -c "import sys; sys.exit(sys.version_info < (3, 9))" 2>$null
+            if ($LASTEXITCODE -eq 0) { $py = $cmd.Source; break }
         }
-    } else { Write-Output 'missing: python 3.9+' }
+    }
+    if (-not $py) { Write-Output 'missing: python 3.9+'; exit 0 }
+    $missing = @()
+    foreach ($m in 'yt_dlp', 'PIL', 'numpy', 'faster_whisper', 'rapidocr', 'onnxruntime') {
+        & $py -c "import $m" 2>$null
+        if ($LASTEXITCODE -ne 0) { $missing += $m }
+    }
+    if ($missing.Count -eq 0) { Write-Output 'Python packages: all present'; exit 0 }
+    Write-Output ("missing Python packages: " + ($missing -join ' '))
+    $ans = 'n'
+    if ($Deps) { $ans = 'y' }
+    elseif ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+        $ans = Read-Host ("Install them now with: python -m pip install " + ($pkgs -join ' ') + " ? [y/N]")
+    }
+    if ($ans -match '^(y|yes)$') { & $py -m pip install @pkgs }
+    else { Write-Output ("skipped. To install later: python -m pip install " + ($pkgs -join ' ')) }
 }
 exit 0

@@ -1,6 +1,6 @@
 """Offline tests: build a tiny video with ffmpeg (3 hard cuts, a tone), run watch.py on it, check the report.
 No network and no whisper model needed (--no-transcript)."""
-import pathlib, shutil, subprocess, sys, types, unittest
+import json, pathlib, shutil, subprocess, sys, types, unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -8,6 +8,7 @@ SCRIPT = ROOT / "skills" / "reel-watch" / "scripts" / "watch.py"
 OUT = ROOT / "tests" / "_out"
 sys.path.insert(0, str(SCRIPT.parent))
 import watch  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
 
 HAVE_FFMPEG = shutil.which("ffmpeg") and shutil.which("ffprobe")
 
@@ -70,6 +71,69 @@ class Pure(unittest.TestCase):
             rows = n // watch.COLS
             self.assertLessEqual(rows * (tile_h + 6) + 6, watch.MAX_SIDE)
             self.assertLessEqual(watch.COLS * (watch.TILE_W + 6) + 6, watch.MAX_SIDE)
+
+
+class Signals(unittest.TestCase):
+    def test_pacing(self):
+        rows = [{"words": [{"w": "a", "t": 0.4, "e": 0.6}, {"w": "b", "t": 0.7, "e": 1.0},
+                           {"w": "c", "t": 2.0, "e": 2.4}, {"w": "d", "t": 2.5, "e": 3.4}]}]
+        p = watch.pacing(rows)
+        self.assertEqual(p["first_word"], 0.4)
+        self.assertEqual(p["wpm"], 80)                               # 4 words over 3.0 s
+        self.assertEqual(p["pauses"], [(1.0, 1.0)])
+        self.assertIsNone(watch.pacing([]))
+
+    def test_beats_on_a_click_track(self):
+        import numpy as np
+        sr = 16000
+        audio = np.zeros(sr * 12, dtype=np.float32)
+        rng = np.random.default_rng(0)
+        for t in np.arange(0.25, 12, 0.5):                           # 120 BPM
+            i = int(t * sr)
+            audio[i:i + 160] = rng.uniform(-0.8, 0.8, 160)
+        b = watch.beats(audio)
+        self.assertAlmostEqual(b["bpm"], 120, delta=2)
+        self.assertGreater(b["strength"], watch.STEADY)
+        near = [min(abs(x - t) for x in b["beats"]) for t in np.arange(1.25, 11, 0.5)]
+        self.assertLess(max(near), 0.05)
+        al = watch.cut_alignment([1.26, 3.0, 5.74], b["beats"], 0.5)
+        self.assertEqual((al["on_beat"], al["cuts"]), (2, 3))
+
+    def test_merge_spans(self):
+        spans = watch.merge_spans([(0.5, "WHAT IS RAG"), (1.5, "WHAT IS RAG?"), (2.5, ""), (3.5, "Step 1")], 1.0)
+        self.assertEqual(spans, [(0.5, 2.5, "WHAT IS RAG"), (3.5, 4.5, "Step 1")])
+
+
+def has_ocr():
+    try:
+        import rapidocr  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+class OnScreenText(unittest.TestCase):
+    def test_reads_burned_in_text(self):
+        d = OUT / "ocr"
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir(parents=True)
+        for i, word in enumerate(["HELLO WORLD", "HELLO WORLD", "GOODBYE NOW"]):
+            im = Image.new("RGB", (720, 1280), (20, 20, 30))
+            ImageDraw.Draw(im).text((90, 560), word, fill=(255, 255, 255), font=watch.font(90))
+            im.save(d / f"f{i}.png")
+        video = d / "text.mp4"
+        subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-framerate", "1", "-i", str(d / "f%d.png"),
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30", str(video)], check=True)
+        r = run_script(video, "--out", d / "run", "--no-transcript")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        if not has_ocr():                      # optional dependency: the run must still work and say why
+            self.assertIn("rapidocr is not installed", (d / "run" / "report.md").read_text(encoding="utf-8"))
+            return
+        spans = json.loads((d / "run" / "report.json").read_text(encoding="utf-8"))["on_screen_text"]
+        texts = [x["text"].upper() for x in spans]
+        self.assertTrue(any("HELLO" in t for t in texts), texts)
+        self.assertTrue(any("GOODBYE" in t for t in texts), texts)
+        self.assertLess(spans[0]["start"], 1.0)
 
 
 class FakeYDL:
@@ -172,13 +236,58 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue((run / "timeline_1.jpg").exists())
 
     def test_bad_frame_is_skipped_not_reused(self):
-        stale = OUT / "stale.png"
+        folder = OUT / "grab"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
+        stale = folder / "b00_0004.jpg"                              # left over from an "earlier run"
         shutil.copy(OUT / "run" / "shots_1.jpg", stale)
-        self.assertIsNone(watch.frame(self.video, 99.0, stale))     # past the end: no frame
+        got = watch.grab(self.video, [0.5, 1.5, 2.5, 99.0], 90, folder)
+        self.assertEqual(sorted(got), [0.5, 1.5, 2.5])               # past the end: no frame
         self.assertFalse(stale.exists())
-        stale.write_bytes(b"")                                       # an empty file must not crash
-        with mock.patch.object(watch, "sh", return_value=subprocess.CompletedProcess([], 0, "", "")):
-            self.assertIsNone(watch.frame(self.video, 1.0, stale))
+        empty = folder / "empty.jpg"
+        empty.write_bytes(b"")                                       # an empty file must not crash
+        self.assertIsNone(watch.load(empty, 90))
+
+    def test_one_pass_picks_the_right_frames(self):
+        got = watch.grab(self.video, [0.5, 1.5, 2.5, 3.5], 90, OUT / "grab2")
+        colours = [watch.load(got[t], 90).getpixel((45, 80)) for t in (0.5, 1.5, 2.5, 3.5)]
+        want = [(255, 0, 0), (0, 0, 255), (0, 128, 0), (255, 255, 255)]
+        for c, w in zip(colours, want):
+            self.assertTrue(all(abs(x - y) < 40 for x, y in zip(c, w)), (c, w))
+
+    def test_video_facts(self):
+        fx = watch.facts(self.video)
+        self.assertEqual((fx["width"], fx["height"], fx["fps"]), (180, 320, 30.0))
+        self.assertTrue(fx["has_audio"])
+        self.assertEqual(fx["video_codec"], "h264")
+
+    def test_report_json_hook_sheet_and_graph(self):
+        run = OUT / "run"
+        data = json.loads((run / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["summary"]["cuts"], 3)
+        self.assertEqual(data["video"]["width"], 180)
+        self.assertTrue((run / "hook_1.jpg").exists())
+        self.assertTrue((run / "loudness.png").exists())
+        text = (run / "report.md").read_text(encoding="utf-8")
+        self.assertIn("## Video", text)
+        self.assertIn("180x320, 30.0 fps", text)
+
+    def test_compare_earlier_runs(self):
+        r = run_script("--compare", OUT / "run", OUT / "run" / "report.json", "--out", OUT / "cmp")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = pathlib.Path(r.stdout.strip().splitlines()[-1]).read_text(encoding="utf-8")
+        self.assertEqual(text.count("| 4.0 s |"), 2)
+
+    def test_several_files_and_clean(self):
+        second = OUT / "second.mp4"
+        shutil.copy(self.video, second)
+        r = run_script(self.video, second, "--out", OUT / "multi", "--no-transcript", "--no-ocr", "--clean")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.strip().splitlines()
+        self.assertTrue(lines[-1].endswith(".md") and "compare_" in lines[-1])
+        self.assertTrue(second.exists())                             # --clean never deletes the user's own file
+        for rep in lines[:2]:
+            self.assertFalse((pathlib.Path(rep).parent / "frames").exists())
 
     def test_no_audio_track(self):
         silent = OUT / "silent.mp4"

@@ -25,4 +25,6 @@ jobs:
       - if: runner.os == 'macOS'
         run: brew install ffmpeg
       - run: pip install Pillow numpy
+      - if: matrix.os == 'ubuntu-latest'
+        run: pip install rapidocr onnxruntime   # the OCR test runs on one job
       - run: python -m unittest discover -s tests -v

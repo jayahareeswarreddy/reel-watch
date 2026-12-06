@@ -4,6 +4,7 @@
 #   ./install.sh                 # Claude Code, Codex, OpenClaw (whichever exist)
 #   ./install.sh --dry-run       # show what would happen
 #   ./install.sh --target DIR    # install into DIR/reel-watch instead
+#   ./install.sh --deps          # also pip install the Python packages without asking
 #
 # Skill folders:
 #   Claude Code  ~/.claude/skills
@@ -14,13 +15,15 @@ set -euo pipefail
 NAME="reel-watch"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/skills/$NAME"
 DRY=0
+DEPS=0
 TARGETS=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
+    --deps) DEPS=1 ;;
     --target) shift; TARGETS+=("$1") ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -54,16 +57,37 @@ done
 [ "$DRY" -eq 1 ] || echo "Done. Start a new agent session to pick up the skill."
 
 [ "$DRY" -eq 1 ] && exit 0
-# reel-watch needs ffmpeg and a few Python packages; say what is missing (nothing is installed for you)
+# reel-watch needs ffmpeg and a few Python packages: report what is missing, offer to pip install it
+PKGS="yt-dlp Pillow numpy faster-whisper rapidocr onnxruntime"
 PY=""
 for c in python3 python; do   # first one that really runs Python 3.9+ (skips the Windows Store stub)
   if command -v "$c" >/dev/null && "$c" -c "import sys; sys.exit(sys.version_info < (3, 9))" 2>/dev/null; then PY="$c"; break; fi
 done
-for t in ffmpeg ffprobe; do command -v "$t" >/dev/null || echo "missing: $t - install ffmpeg (https://ffmpeg.org/download.html)"; done
-if [ -n "$PY" ]; then
-  for m in yt_dlp PIL numpy faster_whisper; do
-    "$PY" -c "import $m" 2>/dev/null || echo "missing Python package: $m - run: $PY -m pip install yt-dlp Pillow numpy faster-whisper"
-  done
-else
-  echo "missing: python 3.9+"
+if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+  case "$(uname -s)" in
+    Darwin) how="brew install ffmpeg" ;;
+    Linux) how="sudo apt install ffmpeg (or your distro's package manager)" ;;
+    *) how="winget install ffmpeg" ;;
+  esac
+  echo "missing: ffmpeg/ffprobe - install it: $how"
 fi
+if [ -z "$PY" ]; then
+  echo "missing: python 3.9+"
+  exit 0
+fi
+MISSING=""
+for m in yt_dlp PIL numpy faster_whisper rapidocr onnxruntime; do
+  "$PY" -c "import $m" 2>/dev/null || MISSING="$MISSING $m"
+done
+[ -z "$MISSING" ] && { echo "Python packages: all present"; exit 0; }
+echo "missing Python packages:$MISSING"
+ans=n
+if [ "$DEPS" -eq 1 ]; then
+  ans=y
+elif [ -t 0 ]; then
+  read -r -p "Install them now with: $PY -m pip install $PKGS ? [y/N] " ans || ans=n
+fi
+case "$ans" in
+  y|Y|yes) "$PY" -m pip install $PKGS ;;
+  *) echo "skipped. To install later: $PY -m pip install $PKGS" ;;
+esac
