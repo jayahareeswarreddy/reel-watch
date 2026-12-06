@@ -52,3 +52,18 @@ for t in "${TARGETS[@]}"; do
 done
 
 [ "$DRY" -eq 1 ] || echo "Done. Start a new agent session to pick up the skill."
+
+[ "$DRY" -eq 1 ] && exit 0
+# reel-watch needs ffmpeg and a few Python packages; say what is missing (nothing is installed for you)
+PY=""
+for c in python3 python; do   # first one that really runs Python 3.9+ (skips the Windows Store stub)
+  if command -v "$c" >/dev/null && "$c" -c "import sys; sys.exit(sys.version_info < (3, 9))" 2>/dev/null; then PY="$c"; break; fi
+done
+for t in ffmpeg ffprobe; do command -v "$t" >/dev/null || echo "missing: $t - install ffmpeg (https://ffmpeg.org/download.html)"; done
+if [ -n "$PY" ]; then
+  for m in yt_dlp PIL numpy faster_whisper; do
+    "$PY" -c "import $m" 2>/dev/null || echo "missing Python package: $m - run: $PY -m pip install yt-dlp Pillow numpy faster-whisper"
+  done
+else
+  echo "missing: python 3.9+"
+fi

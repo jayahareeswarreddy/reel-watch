@@ -12,18 +12,24 @@ description: Watch a reel or short video from its link (Instagram reel/post, Tik
 ```bash
 python "<skill dir>/scripts/watch.py" "<link or path to a video file>"
 ```
-It prints the path of `report.md`, which is written to `<system temp>/reel-watch/<id>/` (`%TEMP%` on Windows, `/tmp` on macOS/Linux). A 30-60 s reel takes about 20-40 s.
+It prints the path of `report.md`, which is written to `<system temp>/reel-watch/<id>/` (`%TEMP%` on Windows, `$TMPDIR` on macOS, usually `/tmp` on Linux). A 30-60 s reel takes about 20-40 s.
 
 Options:
 
 | Option | Use |
 |---|---|
-| `--model tiny\|base\|small` | Transcription model. Default `base`. If RAM runs short, it falls back to a smaller model automatically. |
+| `--model tiny\|base\|small\|medium\|large-v3\|turbo` | Transcription model. Default `base`. If a model fails (RAM, no network), it falls back to a smaller one automatically. |
+| `--item 2` | Which video of an Instagram carousel post (the report says when a post has several) |
+| `--out DIR` | Write the output to DIR instead of the temp folder |
 | `--scene 0.2` | More sensitive cut detection, for soft transitions |
 | `--no-transcript` | Skip the transcript, for music-only reels |
 | `--cookies-from-browser chrome` | Only if the run printed `LOGIN_WALL`, and only after the user says yes (see below) |
 
-**If it prints `LOGIN_WALL`:** Instagram wanted a login. Ask the user whether to use their browser's Instagram cookies (`--cookies-from-browser chrome`, or `edge`/`firefox`). They are read locally by yt-dlp and never shared. Never use cookies without asking. Private reels can't be fetched at all; say so.
+**If it prints `MISSING`:** install what it names, then rerun: `pip install yt-dlp Pillow numpy faster-whisper`, plus [ffmpeg](https://ffmpeg.org/download.html) on the PATH. Ask the user before installing anything.
+
+**If it prints `DOWNLOAD_FAILED` or `BAD_VIDEO`:** tell the user the reason it gives (geo block, removed post, no video in the post, unreadable file). Don't ask for cookies for these.
+
+**If it prints `LOGIN_WALL`:** The site wanted a login. Ask the user whether to use their browser's cookies for that site (`--cookies-from-browser chrome`, or `edge`/`firefox`). They are read locally by yt-dlp and never shared. Never use cookies without asking. Private reels can't be fetched at all; say so.
 
 ## 2. Read everything
 1. Read `report.md`.

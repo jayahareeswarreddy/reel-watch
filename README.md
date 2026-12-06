@@ -65,8 +65,9 @@ python skills/reel-watch/scripts/watch.py <link-or-file> [options]
 
 | Option | Use |
 |---|---|
-| `--out DIR` | Where to write the output. Default: `<system temp>/reel-watch/<id>/` |
-| `--model tiny\|base\|small\|medium` | Whisper model. Default `base`; falls back to a smaller one if RAM runs short |
+| `--out DIR` | Where to write the output. Default: `<system temp>/reel-watch/<video id>/` (`%TEMP%`, `$TMPDIR` or `/tmp`) |
+| `--model tiny\|base\|small\|medium\|large-v3\|turbo` | Whisper model. Default `base`; falls back to a smaller one if it fails (RAM, no network) |
+| `--item N` | Which video of an Instagram carousel post |
 | `--scene 0.2` | More sensitive cut detection (default 0.30) |
 | `--no-transcript` | Skip transcription (music-only reels) |
 | `--cookies-from-browser chrome` | Use your browser's login if Instagram asks for one (see Privacy) |
@@ -94,7 +95,7 @@ reel.mp4           the downloaded video
 python -m unittest discover -s tests -v
 ```
 
-The tests build a small video with ffmpeg (3 hard cuts and a tone) and run the whole pipeline on it offline. They need no network and no whisper model.
+The tests build small videos with ffmpeg (3 hard cuts, with and without sound) and run the whole pipeline on them offline, with yt-dlp replaced by a fake. They cover link IDs, carousels, the login-wall check, model fallback, bad frames and unreadable files. They need no network and no whisper model. CI runs them on Linux, macOS and Windows, on Python 3.9 and 3.12.
 
 ## License
 

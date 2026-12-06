@@ -40,4 +40,17 @@ foreach ($t in $targets) {
     Write-Output "installed: $dest"
 }
 if (-not $DryRun) { Write-Output 'Done. Start a new agent session to pick up the skill.' }
+if (-not $DryRun) {
+    # reel-watch needs ffmpeg and a few Python packages; say what is missing (nothing is installed for you)
+    foreach ($t in 'ffmpeg', 'ffprobe') {
+        if (-not (Get-Command $t -ErrorAction SilentlyContinue)) { Write-Output "missing: $t - install ffmpeg (https://ffmpeg.org/download.html)" }
+    }
+    $py = Get-Command python -ErrorAction SilentlyContinue
+    if ($py) {
+        foreach ($m in 'yt_dlp', 'PIL', 'numpy', 'faster_whisper') {
+            & $py.Source -c "import $m" 2>$null
+            if ($LASTEXITCODE -ne 0) { Write-Output "missing Python package: $m - run: python -m pip install yt-dlp Pillow numpy faster-whisper" }
+        }
+    } else { Write-Output 'missing: python 3.9+' }
+}
 exit 0
