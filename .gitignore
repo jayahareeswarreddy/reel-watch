@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+# test and run output
+tests/_out/
+reel-watch-out/
+*.mp4
+*.webm
+*.mkv

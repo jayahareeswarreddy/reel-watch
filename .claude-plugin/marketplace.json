@@ -1,0 +1,12 @@
+{
+  "name": "reel-watch",
+  "description": "Watch reels and shorts from a link",
+  "owner": { "name": "jayahareeswarreddy" },
+  "plugins": [
+    {
+      "name": "reel-watch",
+      "source": "./",
+      "description": "Turns a reel link into frame sheets, cuts and a transcript the agent can read, then breaks it down"
+    }
+  ]
+}
