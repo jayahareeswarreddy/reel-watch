@@ -13,7 +13,8 @@ Lines starting with these markers tell the agent what went wrong:
   DOWNLOAD_FAILED  the download failed for another reason (geo block, removed post, network)
   BAD_VIDEO        the file has no readable duration
 """
-import argparse, copy, difflib, fractions, functools, hashlib, json, pathlib, re, shutil, subprocess, sys, tempfile
+import argparse, copy, difflib, fractions, functools, hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile
+import urllib.parse
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -76,8 +77,23 @@ def video_entries(info):
     return [e for e in (info.get("entries") or []) if e and e.get("vcodec", "x") != "none"]
 
 
-def fetch(url, out_arg, cookies_browser=None, item=1, base=None):
-    """returns (video path, meta, out dir, note)"""
+def pick_captions(entry):
+    """(language key, auto-generated?) of the best captions the site offers, or (None, False).
+    Captions made by the creator win over auto-generated ones; the video's own language over English."""
+    lang = (entry.get("language") or "").split("-")[0]
+    prefs = ([lang + "-orig", lang] if lang else []) + ["en-orig", "en", "en-US", "en-GB"]
+    for kind in ("subtitles", "automatic_captions"):
+        subs = {k: v for k, v in (entry.get(kind) or {}).items() if k != "live_chat" and v}
+        for p in prefs:
+            if p in subs:
+                return p, kind == "automatic_captions"
+        if kind == "subtitles" and len(subs) == 1:     # a single creator track in another language
+            return next(iter(subs)), False
+    return None, False
+
+
+def fetch(url, out_arg, cookies_browser=None, item=1, base=None, captions=True):
+    """returns (video path, meta, out dir, note, captions) where captions is {path, lang, auto} or None"""
     try:
         import yt_dlp
     except ImportError:
@@ -99,6 +115,10 @@ def fetch(url, out_arg, cookies_browser=None, item=1, base=None):
         out.mkdir(parents=True, exist_ok=True)
         opts = dict(common, outtmpl=str(out / "reel.%(ext)s"), format="bv*+ba/b", merge_output_format="mp4",
                     writeinfojson=True)
+        cap_lang, cap_auto = pick_captions(entry) if captions else (None, False)
+        if cap_lang:                   # the site's own captions come down with the video: no Whisper needed
+            opts.update(subtitleslangs=[cap_lang], subtitlesformat="vtt",
+                        writesubtitles=not cap_auto, writeautomaticsub=cap_auto)
         with yt_dlp.YoutubeDL(opts) as y:
             done = y.process_ie_result(entry, download=True)
     except SystemExit:
@@ -119,7 +139,13 @@ def fetch(url, out_arg, cookies_browser=None, item=1, base=None):
             video = p
     video = video or pick_video(out)
     meta = meta_from(info, entry)
-    return video, meta, out, note
+    caps = None
+    if cap_lang:
+        sub = ((done or {}).get("requested_subtitles") or {}).get(cap_lang) or {}
+        path = pathlib.Path(sub.get("filepath") or out / f"reel.{cap_lang}.vtt")
+        if path.is_file() and path.stat().st_size > 0:
+            caps = {"path": path, "lang": cap_lang, "auto": cap_auto}
+    return video, meta, out, note, caps
 
 
 def meta_from(top, entry=None):
@@ -380,9 +406,67 @@ def transcribe(audio, model_name):
     return rows, f"{info.language} (p={info.language_probability:.2f}, model {name})"
 
 
+def vtt_time(s):
+    parts = [float(x) for x in s.replace(",", ".").split(":")]
+    while len(parts) < 3:
+        parts.insert(0, 0.0)
+    return parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+VTT_TS = r"(?:\d+:)?\d{2}:\d{2}[.,]\d{3}"
+
+
+def read_vtt(path):
+    """WebVTT -> transcript rows like Whisper's. YouTube's auto captions carry a time for every word
+    (<00:00:01.234> tags) and repeat each line in the next cue; both are handled."""
+    text = pathlib.Path(path).read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    rows = []
+    for block in re.split(r"\n\n+", text):     # only a truly empty line ends a cue (YouTube puts " " inside one)
+        lines = block.strip().splitlines()
+        k = next((i for i, l in enumerate(lines) if "-->" in l), None)
+        m = re.search(rf"({VTT_TS})\s*-->\s*({VTT_TS})", lines[k]) if k is not None else None
+        if not m:
+            continue
+        start, end = vtt_time(m.group(1)), vtt_time(m.group(2))
+        body = [l for l in lines[k + 1:] if l.strip()]
+        tagged = [l for l in body if re.search(r"<\d{2}:\d{2}", l)]
+        words = []
+        if tagged:                     # the new words of an auto-caption cue, each with its own time
+            t = start
+            for i, chunk in enumerate(re.split(rf"<({VTT_TS})>", tagged[-1])):
+                if i % 2:
+                    t = vtt_time(chunk)
+                    continue
+                for tok in re.sub(r"<[^>]+>", "", chunk).split():
+                    words.append({"w": tok, "t": round(t, 2)})
+            line = " ".join(w["w"] for w in words)
+        else:
+            line = re.sub(r"<[^>]+>", "", " ".join(body)).strip()
+        line = re.sub(r"\s+", " ", line).strip()
+        if not line or (rows and rows[-1]["text"].endswith(line)):   # empty, or the repeated previous line
+            continue
+        rows.append({"start": round(start, 2), "end": round(end, 2), "text": line, "words": words})
+    for r in rows:
+        ws = r["words"]
+        for i, w in enumerate(ws):
+            w["e"] = ws[i + 1]["t"] if i + 1 < len(ws) else r["end"]
+    return rows
+
+
 def pacing(rows, min_pause=0.5):
-    """words per minute over the speaking time, time of the first word, and the pauses"""
+    """words per minute over the speaking time, time of the first word, and the pauses.
+    Uses word timings when there are any (Whisper, auto captions), otherwise the caption lines."""
     words = [w for r in rows or [] for w in r.get("words") or []]
+    if len(words) < 2 and rows:
+        n = sum(len(r["text"].split()) for r in rows)
+        if n < 2:
+            return None
+        start, end = rows[0]["start"], max(r["end"] for r in rows)
+        span = max(end - start, 0.1)
+        pauses = [(round(a["end"], 2), round(b["start"] - a["end"], 2)) for a, b in zip(rows, rows[1:])
+                  if b["start"] - a["end"] >= min_pause]
+        return {"first_word": round(start, 2), "words": n, "speech_s": round(span, 1),
+                "wpm": round(n / span * 60), "pauses": pauses}
     if len(words) < 2:
         return None
     start = words[0]["t"]
@@ -492,10 +576,78 @@ def clean(out):
             p.unlink()
 
 
+# ---------------------------------------------------------------- reuse earlier runs
+def source_key(src, item=1):
+    """the same reel always gets the same key: share/tracking parameters dropped, a file by path+size+mtime"""
+    p = pathlib.Path(src)
+    if p.is_file():
+        st = p.stat()
+        return f"file:{p.resolve()}|{st.st_size}|{int(st.st_mtime)}"
+    u = urllib.parse.urlsplit(src.strip())
+    host = re.sub(r"^(www|m|mobile)\.", "", u.netloc.lower())
+    key = host + u.path.rstrip("/")
+    if host.endswith("youtube.com") and u.path == "/watch":
+        key += "?v=" + urllib.parse.parse_qs(u.query).get("v", [""])[0]
+    return key + (f"#item{item}" if item != 1 else "")
+
+
+def index_path():
+    return default_base() / "index.json"
+
+
+def read_index():
+    try:
+        return json.loads(index_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def remember(key, report):
+    idx = read_index()
+    idx[key] = str(report)
+    index_path().parent.mkdir(parents=True, exist_ok=True)
+    tmp = index_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(idx, indent=1), encoding="utf-8")
+    os.replace(tmp, index_path())
+
+
+def options_of(a):
+    return {"scene": a.scene, "transcript": not a.no_transcript, "ocr": not a.no_ocr, "whisper": a.whisper}
+
+
+def reusable(key, a):
+    """an earlier report.json for this source, made with at least what is asked now; else None"""
+    rep = read_index().get(key)
+    if a.fresh or not rep or not pathlib.Path(rep).is_file():
+        return None
+    try:
+        data = load_report(rep)
+    except (OSError, ValueError):
+        return None
+    old, now = data.get("options") or {}, options_of(a)
+    if old.get("scene") != now["scene"] or old.get("whisper", False) != now["whisper"]:
+        return None
+    if (now["transcript"] and not old.get("transcript")) or (now["ocr"] and not old.get("ocr")):
+        return None
+    return data
+
+
 # ---------------------------------------------------------------- one video
 def analyse(src, a, base=None):
+    """reuse an earlier analysis of the same source when there is one, else analyse it"""
+    key = source_key(src, a.item)
+    data = reusable(key, a)
+    if data:
+        print(f"reusing the earlier analysis of {src} (use --fresh to redo it)", file=sys.stderr, flush=True)
+        return data
+    data = analyse_new(src, a, base)
+    remember(key, pathlib.Path(data["report"]).with_name("report.json"))
+    return data
+
+
+def analyse_new(src, a, base=None):
     """download (if a link), analyse, write report.md + report.json; returns the report dict"""
-    note, downloaded = "", False
+    note, downloaded, caps = "", False, None
     if pathlib.Path(src).is_file():
         p = pathlib.Path(src).resolve()
         video, meta = p, {}
@@ -503,7 +655,8 @@ def analyse(src, a, base=None):
         out = pathlib.Path(a.out) if a.out and base is None else (base or default_base()) / sid
         out.mkdir(parents=True, exist_ok=True)
     else:
-        video, meta, out, note = fetch(src, a.out if base is None else None, a.cookies, a.item, base)
+        video, meta, out, note, caps = fetch(src, a.out if base is None else None, a.cookies, a.item, base,
+                                             captions=not (a.no_transcript or a.whisper))
         sid, downloaded = out.name, True
     if not video or not video.exists():
         raise SystemExit("DOWNLOAD_FAILED: no video file was written")
@@ -549,7 +702,11 @@ def analyse(src, a, base=None):
     if has_audio:
         audio = audio_array(video)
         if not a.no_transcript:
-            rows, lang = transcribe(audio, a.model)
+            if caps:
+                rows = read_vtt(caps["path"]) or None
+                lang = f"{caps['lang']} (the site's own {'auto-generated ' if caps['auto'] else ''}captions)"
+            if rows is None:           # no captions on the site: transcribe locally
+                rows, lang = transcribe(audio, a.model)
             pace = pacing(rows)
         lufs, series = loudness(video)
         try:
@@ -636,7 +793,7 @@ def analyse(src, a, base=None):
     rep = out / "report.md"
     rep.write_text("\n".join(L) + "\n", encoding="utf-8")
 
-    data = {"summary": summary, "meta": meta, "video": fx, "note": note,
+    data = {"summary": summary, "meta": meta, "video": fx, "note": note, "options": options_of(a),
             "edit": {"cuts": cut_ts, "shot_lengths": [round(x, 2) for x in shots_len]},
             "audio": {"lufs": lufs, "beat": beat, "steady_beat": steady, "cut_alignment": align,
                       "loudness": [[t, m] for t, m in series][::5]},
@@ -693,6 +850,8 @@ def main():
     ap.add_argument("--cookies-from-browser", dest="cookies")
     ap.add_argument("--scene", type=float, default=0.30, help="cut sensitivity (lower = more cuts)")
     ap.add_argument("--no-transcript", action="store_true")
+    ap.add_argument("--whisper", action="store_true", help="transcribe with Whisper even when the site has captions")
+    ap.add_argument("--fresh", action="store_true", help="analyse again even if this link or file was done before")
     ap.add_argument("--no-ocr", action="store_true", help="skip reading on-screen text")
     ap.add_argument("--clean", action="store_true", help="after the report, delete the downloaded video and the frames")
     ap.add_argument("--compare", nargs="+", metavar="REPORT", help="compare earlier runs (report folders or report.json)")

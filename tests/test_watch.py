@@ -1,6 +1,6 @@
 """Offline tests: build a tiny video with ffmpeg (3 hard cuts, a tone), run watch.py on it, check the report.
 No network and no whisper model needed (--no-transcript)."""
-import json, pathlib, shutil, subprocess, sys, types, unittest
+import json, os, pathlib, shutil, subprocess, sys, time, types, unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -29,8 +29,42 @@ def make_video(path, audio=True):
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)], check=True)
 
 
+TMP = OUT / "tmp"                      # the runs' temp folder (and reuse index), never the real one
+
+
 def run_script(*args):
-    return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)], capture_output=True, text=True)
+    TMP.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, TMP=str(TMP), TEMP=str(TMP), TMPDIR=str(TMP))
+    return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)], capture_output=True, text=True, env=env)
+
+
+AUTO_VTT = """WEBVTT
+Kind: captions
+Language: en
+
+00:00:00.400 --> 00:00:02.000 align:start position:0%
+ 
+what<00:00:00.800><c> is</c><00:00:01.100><c> gradient</c><00:00:01.600><c> descent</c>
+
+00:00:02.000 --> 00:00:02.010 align:start position:0%
+what is gradient descent
+
+
+00:00:02.010 --> 00:00:04.000 align:start position:0%
+what is gradient descent
+let's<00:00:03.200><c> understand</c>
+"""
+
+PLAIN_VTT = """WEBVTT
+
+1
+00:00:00.500 --> 00:00:02.000
+Hello there.
+
+2
+00:00:03.000 --> 00:00:04.500
+<i>Second line</i> here.
+"""
 
 
 class Pure(unittest.TestCase):
@@ -99,6 +133,39 @@ class Signals(unittest.TestCase):
         al = watch.cut_alignment([1.26, 3.0, 5.74], b["beats"], 0.5)
         self.assertEqual((al["on_beat"], al["cuts"]), (2, 3))
 
+    def test_read_auto_captions_with_word_times(self):
+        p = OUT / "auto.vtt"
+        OUT.mkdir(parents=True, exist_ok=True)
+        p.write_text(AUTO_VTT, encoding="utf-8")
+        rows = watch.read_vtt(p)
+        self.assertEqual([r["text"] for r in rows], ["what is gradient descent", "let's understand"])
+        self.assertEqual([w["t"] for w in rows[0]["words"]], [0.4, 0.8, 1.1, 1.6])
+        self.assertEqual(rows[1]["words"][1], {"w": "understand", "t": 3.2, "e": 4.0})
+
+    def test_read_plain_captions_and_pace_them(self):
+        p = OUT / "plain.vtt"
+        OUT.mkdir(parents=True, exist_ok=True)
+        p.write_text(PLAIN_VTT, encoding="utf-8")
+        rows = watch.read_vtt(p)
+        self.assertEqual([r["text"] for r in rows], ["Hello there.", "Second line here."])
+        pace = watch.pacing(rows)                                    # no word times: uses the lines
+        self.assertEqual((pace["words"], pace["first_word"], pace["pauses"]), (5, 0.5, [(2.0, 1.0)]))
+
+    def test_pick_captions(self):
+        self.assertEqual(watch.pick_captions({"language": "en", "subtitles": {"en": [1]},
+                                              "automatic_captions": {"en": [1]}}), ("en", False))
+        self.assertEqual(watch.pick_captions({"language": "hi", "automatic_captions": {"en": [1], "hi-orig": [1]}}),
+                         ("hi-orig", True))
+        self.assertEqual(watch.pick_captions({"subtitles": {"live_chat": [1]}}), (None, False))
+        self.assertEqual(watch.pick_captions({}), (None, False))
+
+    def test_source_keys(self):
+        k = watch.source_key
+        self.assertEqual(k("https://www.instagram.com/reel/ABC/?igsh=xyz"), k("https://instagram.com/reel/ABC"))
+        self.assertEqual(k("https://m.youtube.com/watch?v=Q1&t=30s"), "youtube.com/watch?v=Q1")
+        self.assertNotEqual(k("https://www.youtube.com/watch?v=Q1"), k("https://www.youtube.com/watch?v=Q2"))
+        self.assertNotEqual(k("https://instagram.com/p/C/", 2), k("https://instagram.com/p/C/", 1))
+
     def test_merge_spans(self):
         spans = watch.merge_spans([(0.5, "WHAT IS RAG"), (1.5, "WHAT IS RAG?"), (2.5, ""), (3.5, "Step 1")], 1.0)
         self.assertEqual(spans, [(0.5, 2.5, "WHAT IS RAG"), (3.5, 4.5, "Step 1")])
@@ -159,7 +226,14 @@ class FakeYDL:
         dest = pathlib.Path(self.opts["outtmpl"].replace("%(ext)s", "mp4"))
         shutil.copy(self.CLIP, dest)
         (dest.parent / "marker.txt").write_text(entry["id"])
-        return {"requested_downloads": [{"filepath": str(dest)}]}
+        done = {"requested_downloads": [{"filepath": str(dest)}]}
+        for lang in self.opts.get("subtitleslangs") or []:          # captions come down with the video
+            sub = dest.parent / f"reel.{lang}.vtt"
+            sub.write_text(AUTO_VTT, encoding="utf-8")
+            done["requested_subtitles"] = {lang: {"filepath": str(sub)}}
+            (dest.parent / "sub_opts.json").write_text(json.dumps(
+                {k: self.opts.get(k) for k in ("writesubtitles", "writeautomaticsub")}))
+        return done
 
 
 class Fetch(unittest.TestCase):
@@ -183,8 +257,8 @@ class Fetch(unittest.TestCase):
 
     def test_each_link_gets_its_own_folder(self):
         FakeYDL.INFO = {"https://youtu.be/AAA": {"id": "AAA"}, "https://x.com/u/status/123": {"id": "123"}}
-        _, _, out1, _ = watch.fetch("https://youtu.be/AAA", None)
-        _, _, out2, _ = watch.fetch("https://x.com/u/status/123", None)
+        _, _, out1, _, _ = watch.fetch("https://youtu.be/AAA", None)
+        _, _, out2, _, _ = watch.fetch("https://x.com/u/status/123", None)
         self.assertNotEqual(out1, out2)
         self.assertEqual((out1 / "marker.txt").read_text(), "AAA")
         self.assertEqual((out2 / "marker.txt").read_text(), "123")
@@ -193,11 +267,22 @@ class Fetch(unittest.TestCase):
         FakeYDL.INFO = {"https://www.instagram.com/p/CAR/": {
             "_type": "playlist", "id": "CAR", "like_count": 42, "description": "cap",
             "entries": [{"id": "img", "vcodec": "none"}, {"id": "v1"}, {"id": "v2"}]}}
-        video, meta, out, note = watch.fetch("https://www.instagram.com/p/CAR/", None, item=2)
+        video, meta, out, note, _ = watch.fetch("https://www.instagram.com/p/CAR/", None, item=2)
         self.assertEqual((out / "marker.txt").read_text(), "v2")
         self.assertEqual(meta["like_count"], 42)
         self.assertIn("2 videos", note)
         self.assertTrue(video.is_file())
+
+    def test_site_captions_come_with_the_video(self):
+        FakeYDL.INFO = {"https://youtu.be/CAP": {"id": "CAP", "language": "en", "automatic_captions": {"en": [1]}}}
+        _, _, out, _, caps = watch.fetch("https://youtu.be/CAP", None)
+        self.assertEqual((caps["lang"], caps["auto"]), ("en", True))
+        self.assertEqual(json.loads((out / "sub_opts.json").read_text()),
+                         {"writesubtitles": False, "writeautomaticsub": True})
+        FakeYDL.INFO = {"https://youtu.be/NOCAP": {"id": "NOCAP"}}
+        self.assertIsNone(watch.fetch("https://youtu.be/NOCAP", None)[4])
+        FakeYDL.INFO = {"https://youtu.be/CAP2": {"id": "CAP2", "subtitles": {"en": [1]}}}
+        self.assertIsNone(watch.fetch("https://youtu.be/CAP2", None, captions=False)[4])   # --whisper
 
     def test_geo_block_is_not_a_login_wall(self):
         FakeYDL.INFO = {"https://www.youtube.com/watch?v=G": Exception("not available in your country")}
@@ -281,13 +366,30 @@ class EndToEnd(unittest.TestCase):
     def test_several_files_and_clean(self):
         second = OUT / "second.mp4"
         shutil.copy(self.video, second)
-        r = run_script(self.video, second, "--out", OUT / "multi", "--no-transcript", "--no-ocr", "--clean")
+        r = run_script(self.video, second, "--out", OUT / "multi", "--no-transcript", "--no-ocr", "--clean", "--fresh")
         self.assertEqual(r.returncode, 0, r.stderr)
         lines = r.stdout.strip().splitlines()
         self.assertTrue(lines[-1].endswith(".md") and "compare_" in lines[-1])
         self.assertTrue(second.exists())                             # --clean never deletes the user's own file
         for rep in lines[:2]:
             self.assertFalse((pathlib.Path(rep).parent / "frames").exists())
+
+    def test_reuses_an_earlier_analysis(self):
+        clip = OUT / "again.mp4"
+        shutil.copy(self.video, clip)
+        first = run_script(clip, "--no-transcript", "--no-ocr")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        report = pathlib.Path(first.stdout.strip().splitlines()[-1])
+        stamp = report.stat().st_mtime
+        again = run_script(clip, "--no-transcript", "--no-ocr")
+        self.assertIn("reusing the earlier analysis", again.stderr)
+        self.assertEqual(again.stdout.strip().splitlines()[-1], str(report))
+        self.assertEqual(report.stat().st_mtime, stamp)                 # nothing was redone
+        time.sleep(0.05)
+        fresh = run_script(clip, "--no-transcript", "--no-ocr", "--fresh")
+        self.assertNotIn("reusing", fresh.stderr)
+        more = run_script(clip, "--no-transcript")                       # asks for OCR the first run skipped
+        self.assertNotIn("reusing", more.stderr)
 
     def test_no_audio_track(self):
         silent = OUT / "silent.mp4"

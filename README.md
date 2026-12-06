@@ -7,13 +7,14 @@ Coding agents can read images but not video. `reel-watch` is an agent skill plus
 1. downloads the video locally with [yt-dlp](https://github.com/yt-dlp/yt-dlp), or reads your file, and lists its resolution, fps, codecs and bitrate;
 2. finds every cut with ffmpeg scene detection;
 3. makes labelled **frame sheets** in one ffmpeg pass: a **hook close-up** (every 0.25 s of the first 2 s), one frame per shot, and a timeline;
-4. transcribes the voice **on your machine** with [faster-whisper](https://github.com/SYSTRAN/faster-whisper), with word timings, then works out the **speech pacing** (first word, words per minute, pauses);
+4. uses the site's **own captions** when there are any (YouTube), or else transcribes the voice **on your machine** with [faster-whisper](https://github.com/SYSTRAN/faster-whisper), with word timings, then works out the **speech pacing** (first word, words per minute, pauses);
 5. reads the **on-screen text** every second with [RapidOCR](https://github.com/RapidAI/RapidOCR);
 6. measures loudness, draws a **loudness-over-time graph**, finds the **tempo and beats**, and counts how many cuts land on the beat;
 7. pulls the post's caption, music, likes, comments and views;
-8. writes it all to `report.md` and `report.json`, and, given several links, a **comparison table**.
+8. writes it all to `report.md` and `report.json`, and, given several links, a **comparison table**;
+9. **remembers** what it has watched: the same link or file again returns the earlier report at once (`--fresh` redoes it).
 
-The skill then tells the agent to read every sheet and write a breakdown: the hook (0-2 s), beat by beat with timestamps, the edit and motion, the look, the audio, the text, the numbers, and 3-5 moves worth borrowing for your own videos.
+The skill then tells the agent to read every sheet and write a breakdown: the hook (0-2 s), beat by beat with timestamps, the edit and motion, the look, the audio, the text, the numbers, 3-5 moves worth borrowing, and **my remake**: a one-line plan to redo it in your own niche and voice.
 
 [![ci](https://github.com/jayahareeswarreddy/reel-watch/actions/workflows/ci.yml/badge.svg)](https://github.com/jayahareeswarreddy/reel-watch/actions/workflows/ci.yml)
 ![python](https://img.shields.io/badge/python-3.9%2B-blue)
@@ -76,6 +77,8 @@ python skills/reel-watch/scripts/watch.py <link1> <link2> <link3>     # each one
 | `--scene 0.2` | More sensitive cut detection (default 0.30) |
 | `--no-transcript` | Skip transcription (music-only reels) |
 | `--no-ocr` | Skip reading on-screen text (faster) |
+| `--whisper` | Use Whisper even when the site has captions |
+| `--fresh` | Analyse again instead of reusing an earlier report |
 | `--clean` | After the report, delete the downloaded video and raw frames |
 | `--compare DIR ...` | Compare earlier runs (report folders or `report.json` files) without downloading again |
 | `--cookies-from-browser chrome` | Use your browser's login if Instagram asks for one (see Privacy) |

@@ -5,7 +5,7 @@ description: Watch a reel or short video from its link (Instagram reel/post, Tik
 
 # Reel watch
 
-`<skill dir>` is the folder this file is in. Everything runs locally: `yt-dlp` downloads, `ffmpeg` extracts the frames and the cuts, `faster-whisper` transcribes and `rapidocr` reads on-screen text. The link is not sent to any other service (the Whisper and OCR model files are downloaded once, on first use).
+`<skill dir>` is the folder this file is in. Everything runs locally: `yt-dlp` downloads, `ffmpeg` extracts the frames and the cuts, the site's own captions are used when it has them (YouTube), otherwise `faster-whisper` transcribes, and `rapidocr` reads on-screen text. The link is not sent to any other service (the Whisper and OCR model files are downloaded once, on first use).
 
 ## 1. Run it
 
@@ -24,6 +24,8 @@ Options:
 | `--scene 0.2` | More sensitive cut detection, for soft transitions |
 | `--no-transcript` | Skip the transcript, for music-only reels |
 | `--no-ocr` | Skip reading on-screen text (faster) |
+| `--whisper` | Transcribe with Whisper even when the site has captions |
+| `--fresh` | Analyse again. Without it, a link or file analysed before (with the same or more options) returns its earlier report at once |
 | `--clean` | After the report, delete the downloaded video and the raw frames (the report and sheets stay) |
 | `--cookies-from-browser chrome` | Only if the run printed `LOGIN_WALL`, and only after the user says yes (see below) |
 
@@ -41,7 +43,7 @@ Options:
    - `shots_*.jpg`: one frame per shot, labelled with its cut time.
    - `loudness.png`: loudness over time, with cuts in red and beats as blue ticks.
 3. The **on-screen text** section is OCR, read every 1 s. Bare numbers (axis ticks) are already dropped. Check it against the frames before quoting it: OCR misreads stylised fonts.
-4. Treat the transcript carefully. Whisper transcribes song lyrics as garbled sentences. If the text doesn't fit the visuals or reads like lyrics, call the audio "music (with vocals)" and don't quote it as narration.
+4. The transcript line says where it came from: "the site's own captions" (exact, written by the creator), "auto-generated captions" (the site's speech recognition) or a Whisper model. Treat the transcript carefully. Whisper transcribes song lyrics as garbled sentences. If the text doesn't fit the visuals or reads like lyrics, call the audio "music (with vocals)" and don't quote it as narration.
 
 ## 3. The breakdown (write it like this)
 - **One-line summary:** what the reel shows and why it works.
@@ -57,6 +59,8 @@ Options:
 - **Text:** the on-screen text, the caption's structure, the hashtags and the call to action.
 - **Numbers:** likes, comments and views from the report, when present.
 - **What to borrow:** 3-5 concrete, transferable moves. If the user has their own video kit or skill (Manim, Remotion, a template), map each move onto it, for example "rescale the axes while the curve grows, in scene 5".
+
+- **My remake:** one line on how the user could redo this reel in their own niche and voice: the same structure and technique, with original words, examples and visuals. If you don't know their niche, ask in one short question, or base it on what you already know about their content.
 
 Be concrete and check claims against the frames. If something can't be seen in the frames (fine easing, exact transitions), say it is inferred.
 
