@@ -8,3 +8,4 @@ reel-watch-out/
 *.mp4
 *.webm
 *.mkv
+.attempts/
