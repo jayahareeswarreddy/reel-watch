@@ -13,7 +13,7 @@ Lines starting with these markers tell the agent what went wrong:
   DOWNLOAD_FAILED  the download failed for another reason (geo block, removed post, network)
   BAD_VIDEO        the file has no readable duration
 """
-import argparse, copy, difflib, fractions, functools, hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile
+import argparse, copy, datetime, difflib, fractions, functools, hashlib, json, os, pathlib, re, shutil, subprocess, sys, tempfile
 import urllib.parse
 
 try:
@@ -61,6 +61,24 @@ def classify_error(url, msg):
     if "instagram.com" in url:      # Instagram's login wall says "not available, rate-limit reached or login required"
         pat += r"|rate-limit|not available"
     return "LOGIN_WALL" if re.search(pat, msg, re.I) else "DOWNLOAD_FAILED"
+
+
+def yt_dlp_version():
+    try:
+        from yt_dlp.version import __version__
+        return __version__
+    except ImportError:
+        return "unknown"
+
+
+def ytdlp_status(version):
+    """'yt-dlp 2026.12.12 (3 days old)': Instagram breaks old yt-dlp versions often, so a login wall
+    from an old copy may only need an update"""
+    try:
+        age = (datetime.date.today() - datetime.date(*map(int, version.split(".")[:3]))).days
+    except (ValueError, TypeError):
+        return f"yt-dlp {version}"
+    return f"yt-dlp {version} ({age} day{'' if age == 1 else 's'} old)"
 
 
 def pick_video(out):
@@ -129,6 +147,9 @@ def fetch(url, out_arg, cookies_browser=None, item=1, base=None, captions=True):
         if kind == "LOGIN_WALL":
             raise SystemExit(
                 "LOGIN_WALL: the site refused the download without a login.\n"
+                f"Installed: {ytdlp_status(yt_dlp_version())}. Sites like Instagram break older yt-dlp "
+                "versions often: if it is more than a week or two old, offer the user `pip install -U yt-dlp` "
+                "and rerun first.\n"
                 "Ask the user before retrying with --cookies-from-browser <chrome|edge|firefox> (it reads their "
                 "browser's cookies locally; nothing is sent anywhere else).\n" + msg)
         raise SystemExit("DOWNLOAD_FAILED: " + msg)

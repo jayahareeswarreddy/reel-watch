@@ -33,7 +33,7 @@ Options:
 
 **If it prints `DOWNLOAD_FAILED` or `BAD_VIDEO`:** tell the user the reason it gives (geo block, removed post, no video in the post, unreadable file). Don't ask for cookies for these.
 
-**If it prints `LOGIN_WALL`:** The site wanted a login. Ask the user whether to use their browser's cookies for that site (`--cookies-from-browser chrome`, or `edge`/`firefox`). They are read locally by yt-dlp and never shared. Never use cookies without asking. Private reels can't be fetched at all; say so.
+**If it prints `LOGIN_WALL`:** The site wanted a login. First look at the yt-dlp age it prints: Instagram changes often and older yt-dlp versions start failing with this error, so if it is more than a week or two old, offer the user `pip install -U yt-dlp` and rerun. If the latest version still hits the wall, ask the user whether to use their browser's cookies for that site (`--cookies-from-browser chrome`, or `edge`/`firefox`). They are read locally by yt-dlp and never shared. Never use cookies without asking. Private reels can't be fetched at all; say so.
 
 ## 2. Read everything
 1. Read `report.md`.
